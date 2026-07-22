@@ -84,3 +84,6 @@ void draw_triangle(Frame& frame, Vertex a, Vertex b, Vertex c, std::uint32_t col
 }
 
 using DrawTriangle = void (*)(Frame&, Vertex, Vertex, Vertex, std::uint32_t);
+
+void triangle_avx2(Frame&, Vertex, Vertex, Vertex, std::uint32_t);
+void triangle_avx512(Frame&, Vertex, Vertex, Vertex, std::uint32_t);

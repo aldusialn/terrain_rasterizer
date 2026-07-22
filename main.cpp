@@ -193,30 +193,14 @@ double median(std::vector<double>& times) {
     return (times[(n - 1) / 2] + times[n / 2]) / 2;
 }
 
-int main(int argc, char** argv) try {
-    int grid = 513, frames = 5;
-    bool close = false;
-    std::string heightmap, output = "terrain.bmp";
-    for (int i = 1; i < argc; ++i) {
-        std::string key = argv[i];
-        if (key == "--help") {
-            std::cout << "terrain [--grid N | --heightmap FILE.pgm] [--view overview|close]\n"
-                         "        [--frames N] [--output FILE.bmp]\n";
-            return 0;
-        }
-        if (i + 1 == argc) throw std::runtime_error("missing value for " + key);
-        std::string value = argv[++i];
-        if (key == "--grid") grid = number(value, 2, 4096);
-        else if (key == "--frames") frames = number(value, 1, 1000);
-        else if (key == "--heightmap") heightmap = value;
-        else if (key == "--output") output = value;
-        else if (key == "--view" && (value == "overview" || value == "close")) close = value == "close";
-        else throw std::runtime_error("unknown option or value: " + key + " " + value);
-    }
+struct Backend {
+    std::string name;
+    DrawTriangle draw;
+    bool available;
+};
 
-    Terrain terrain = heightmap.empty() ? make_terrain(grid) : load_pgm(heightmap);
-    shade_terrain(terrain);
-    Frame frame(1280, 720);
+double benchmark(const Terrain& terrain, bool close, int frames, Frame& frame,
+                 const Backend& backend, double scalar_ms) {
     std::vector<Vertex> points(terrain.elevation.size());
     std::vector<double> raster_times, frame_times;
     using Clock = std::chrono::steady_clock;
@@ -226,20 +210,85 @@ int main(int argc, char** argv) try {
         std::fill(frame.color.begin(), frame.color.end(), 0x19242d);
         project(terrain, close, frame, points);
         auto raster_start = Clock::now();
-        draw_terrain(frame, terrain, points, draw_triangle<scalar_span>);
+        draw_terrain(frame, terrain, points, backend.draw);
         auto end = Clock::now();
         if (i > 0) {
             raster_times.push_back(std::chrono::duration<double, std::milli>(end - raster_start).count());
             frame_times.push_back(std::chrono::duration<double, std::milli>(end - start).count());
         }
     }
-    save_bmp(frame, output);
+    double raster_ms = median(raster_times);
+    std::cout << std::fixed << std::setprecision(2) << backend.name << ": " << raster_ms
+              << " ms raster, " << median(frame_times) << " ms frame";
+    if (scalar_ms > 0) std::cout << " (" << scalar_ms / raster_ms << "x scalar raster speed)";
+    std::cout << '\n';
+    return raster_ms;
+}
+
+int main(int argc, char** argv) try {
+    int grid = 513, frames = 5;
+    bool close = false;
+    std::string heightmap, output = "terrain.bmp", mode = "auto";
+    for (int i = 1; i < argc; ++i) {
+        std::string key = argv[i];
+        if (key == "--help") {
+            std::cout << "terrain [--grid N | --heightmap FILE.pgm] [--view overview|close]\n"
+                         "        [--frames N] [--output FILE.bmp] [--backend auto|all|scalar|avx2|avx512]\n";
+            return 0;
+        }
+        if (i + 1 == argc) throw std::runtime_error("missing value for " + key);
+        std::string value = argv[++i];
+        if (key == "--grid") grid = number(value, 2, 4096);
+        else if (key == "--frames") frames = number(value, 1, 1000);
+        else if (key == "--heightmap") heightmap = value;
+        else if (key == "--output") output = value;
+        else if (key == "--backend") mode = value;
+        else if (key == "--view" && (value == "overview" || value == "close")) close = value == "close";
+        else throw std::runtime_error("unknown option or value: " + key + " " + value);
+    }
+
+    // The compiler's CPU check also accounts for OS support for saving vector registers.
+    const Backend backends[] = {
+        {"scalar", draw_triangle<scalar_span>, true},
+        {"avx2", triangle_avx2, __builtin_cpu_supports("avx2") != 0},
+        {"avx512", triangle_avx512, __builtin_cpu_supports("avx512f") != 0 &&
+                                   __builtin_cpu_supports("avx2") != 0}
+    };
+    const Backend* selected = nullptr;
+    for (const auto& backend : backends) {
+        if (mode == "auto" && backend.available) selected = &backend;
+        if (mode == backend.name) {
+            if (!backend.available) throw std::runtime_error(mode + " is unavailable on this CPU/OS");
+            selected = &backend;
+        }
+    }
+    if (!selected && mode != "all") throw std::runtime_error("unknown backend: " + mode);
+
+    Terrain terrain = heightmap.empty() ? make_terrain(grid) : load_pgm(heightmap);
+    shade_terrain(terrain);
+    Frame frame(1280, 720);
     std::cout << terrain.width << 'x' << terrain.height << " grid, "
               << 2 * (terrain.width - 1) * (terrain.height - 1) << " triangles, "
-              << (close ? "close" : "overview") << " view, " << frames << " timed frames\n"
-              << std::fixed << std::setprecision(2)
-              << "scalar: " << median(raster_times) << " ms raster, " << median(frame_times)
-              << " ms frame\n" << output << '\n';
+              << (close ? "close" : "overview") << " view, " << frames << " timed frames\n";
+    if (selected) {
+        benchmark(terrain, close, frames, frame, *selected, 0);
+    } else {
+        double scalar_ms = benchmark(terrain, close, frames, frame, backends[0], 0);
+        Frame simd_frame(frame.width, frame.height);
+        for (int i = 1; i < 3; ++i) {
+            const auto& backend = backends[i];
+            if (!backend.available) {
+                std::cout << backend.name << ": unavailable on this CPU/OS\n";
+                continue;
+            }
+            benchmark(terrain, close, frames, simd_frame, backend, scalar_ms);
+            if (simd_frame.color != frame.color || simd_frame.depth != frame.depth)
+                throw std::runtime_error(backend.name + " output differs from scalar");
+            std::cout << backend.name << " color and depth match scalar\n";
+        }
+    }
+    save_bmp(frame, output);
+    std::cout << output << '\n';
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
