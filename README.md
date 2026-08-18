@@ -47,3 +47,22 @@ The same camera view at two grid resolutions:
 | 65 × 65 grid · 8,192 triangles | 2049 × 2049 grid · 8,388,608 triangles |
 | :---: | :---: |
 | ![Coarse mesh showing large facets on the canyon walls](docs/canyon-coarse.png) | ![Full-resolution mesh showing ridges and gullies on the same canyon walls](docs/canyon-close.png) |
+
+## Use the same data
+
+The full-resolution renders use a 2049 × 2049 crop of the USGS 3DEP 1/3 arc-second DEM
+tile [n37w113](https://rockyweb.usgs.gov/vdelivery/Datasets/Staged/Elevation/13/TIFF/current/n37w113/).
+Color represents relative elevation with directional lighting. Heights are
+normalized and exaggerated for the view, and the grid is drawn in pixel
+coordinates.
+
+```powershell
+New-Item -ItemType Directory -Force data, out | Out-Null
+curl.exe -fL -o data/usgs_n37w113.tif https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/current/n37w113/USGS_13_n37w113.tif
+python -m pip install numpy tifffile imagecodecs
+python heightmap.py data/usgs_n37w113.tif data/canyon.pgm 8230 8630 2049
+python heightmap.py data/usgs_n37w113.tif data/canyon_coarse.pgm 8230 8630 2049 --step 32
+.\build\terrain.exe --heightmap data/canyon.pgm --view overview --backend all --frames 21 --output out/canyon.bmp
+.\build\terrain.exe --heightmap data/canyon.pgm --view close --backend all --frames 21 --output out/canyon-close.bmp
+.\build\terrain.exe --heightmap data/canyon_coarse.pgm --view close --backend all --frames 21 --output out/canyon-coarse.bmp
+```
